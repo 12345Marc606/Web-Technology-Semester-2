@@ -3202,3 +3202,43 @@ body.hide-metadata .song {
 .songs-panel .songs-list .song .song-duration {
   text-align: center;
 } 
+
+.songs-pagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.songs-pagination .page-btn {
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  padding: 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background 0.12s ease;
+}
+
+.songs-pagination .page-btn:hover:not(:disabled) {
+  background: var(--panel-tint);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hover);
+}
+
+.songs-pagination .page-btn.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+  box-shadow: var(--shadow-hover);
+}
+
+.songs-pagination .page-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
+  box-shadow: none;
+}

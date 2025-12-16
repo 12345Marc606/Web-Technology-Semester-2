@@ -8,9 +8,17 @@ use App\Models\Song;
 class SongController extends Controller
 {
     // Public
-    public function index()
+    public function index(Request $request)
     {
-        return Song::all();
+        $songs = Song::query()->orderByDesc('id');
+
+        if ($request->boolean('all')) {
+            return $songs->get();
+        }
+
+        $perPage = max(1, min($request->integer('per_page', 15), 50));
+
+        return $songs->paginate($perPage);
     }
 
     // Public
@@ -74,7 +82,17 @@ class SongController extends Controller
 
     public function getFavorites()
     {
-        return Song::where('favorite', true)->get();
+        $songs = Song::query()
+            ->where('favorite', true)
+            ->orderByDesc('id');
+
+        if (request()->boolean('all')) {
+            return $songs->get();
+        }
+
+        $perPage = max(1, min(request()->integer('per_page', 15), 50));
+
+        return $songs->paginate($perPage);
     }
     
 }

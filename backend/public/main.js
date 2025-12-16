@@ -40,41 +40,63 @@ document.addEventListener('DOMContentLoaded', () => {
   const goToLibraryBtn = document.getElementById('goToLibraryBtn');
   const themeChips = document.querySelectorAll('.theme-chip');
   const logoutButton = document.getElementById('logoutButton');
+  const paginationContainer = document.getElementById('songsPagination');
+  const favoritesPaginationContainer = document.getElementById('favoritesPagination');
 
   let songs = [];
   let currentSongIndex = -1;
   let isPlaying = false;
   let playlists = [];
   let userRole = 'user';
+  let currentPage = 1;
+  let lastPage = 1;
+  const perPage = 15;
+  let totalSongsCount = 0;
+  let allSongsCache = null;
+  let favoritesCurrentPage = 1;
+  let favoritesLastPage = 1;
 
   let selectedPlaylistId = null;
-  document.getElementById("addSongToPlaylistBtn").addEventListener("click", () => {
-  if (!selectedPlaylistId) {
-    alert("Select a playlist first.");
-    return;
-  }
-  location.hash = "addToPlaylistModal";
-  loadSongPickerModal();
-});
-function loadSongPickerModal() {
-  const box = document.getElementById("playlistSelectList");
-  box.innerHTML = "";
-
-  songs.forEach(song => {
-    const div = document.createElement("div");
-    div.className = "playlist-card";
-    div.innerHTML = `
-      <div class="playlist-card-main">
-        <p class="playlist-card-title">${escapeHtml(song.title)}</p>
-        <p class="playlist-card-desc">${escapeHtml(song.artist)}</p>
-      </div>
-      <button class="primary-btn secondary" data-id="${song.id}">Add</button>
-    `;
-
-    div.querySelector("button").onclick = () => addSongToCurrentPlaylist(song.id);
-    box.appendChild(div);
+  document.getElementById("addSongToPlaylistBtn").addEventListener("click", async () => {
+    if (!selectedPlaylistId) {
+      alert("Select a playlist first.");
+      return;
+    }
+    location.hash = "addToPlaylistModal";
+    await loadSongPickerModal();
   });
-}
+
+  async function loadSongPickerModal() {
+    const box = document.getElementById("playlistSelectList");
+    box.innerHTML = "";
+
+    let list = allSongsCache;
+    const needsAll = !Array.isArray(list) || !list.length || (totalSongsCount && list.length < totalSongsCount);
+    if (needsAll) {
+      try {
+        list = await apiGetSongs({ all: true });
+        allSongsCache = list;
+      } catch (e) {
+        console.warn('Could not load all songs for picker, falling back to current page', e);
+        list = songs;
+      }
+    }
+
+    (list || []).forEach(song => {
+      const div = document.createElement("div");
+      div.className = "playlist-card";
+      div.innerHTML = `
+        <div class="playlist-card-main">
+          <p class="playlist-card-title">${escapeHtml(song.title)}</p>
+          <p class="playlist-card-desc">${escapeHtml(song.artist)}</p>
+        </div>
+        <button class="primary-btn secondary" data-id="${song.id}">Add</button>
+      `;
+
+      div.querySelector("button").onclick = () => addSongToCurrentPlaylist(song.id);
+      box.appendChild(div);
+    });
+  }
 
 
 // When clicking a playlist in sidebar:
@@ -179,8 +201,23 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
   await renderPlaylistsSidebar();
 });
 
-  async function apiGetSongs() {
-    const res = await fetch(`${API_BASE}/songs`, { credentials: 'include' });
+  async function apiGetSongs({ page = 1, perPage: perPageParam = perPage, all = false } = {}) {
+    const params = new URLSearchParams();
+    if (all) {
+      params.set('all', '1');
+    } else {
+      params.set('page', page.toString());
+      params.set('per_page', perPageParam.toString());
+    }
+
+    const query = params.toString();
+    const res = await fetch(`${API_BASE}/songs${query ? `?${query}` : ''}`, { credentials: 'include' });
+    return res.json();
+  }
+
+  async function apiGetStats() {
+    const res = await fetch(`${API_BASE}/stats`, { credentials: 'include' });
+    if (!res.ok) throw new Error('Stats unavailable');
     return res.json();
   }
 
@@ -211,8 +248,16 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
     return res.json();
   }
 
-  async function apiGetFavorites() {
-    const res = await fetch(`${API_BASE}/songs/favorites`, { credentials: 'include' });
+  async function apiGetFavorites({ page = 1, perPage: perPageParam = perPage, all = false } = {}) {
+    const params = new URLSearchParams();
+    if (all) {
+      params.set('all', '1');
+    } else {
+      params.set('page', page.toString());
+      params.set('per_page', perPageParam.toString());
+    }
+    const query = params.toString();
+    const res = await fetch(`${API_BASE}/songs/favorites${query ? `?${query}` : ''}`, { credentials: 'include' });
     if (res.ok) return res.json();
     return songs.filter(s => s.favorite);
   }
@@ -237,28 +282,54 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
     return res.json();
   }
 
-    async function loadSongs() {
-      songs = await apiGetSongs();
-      if (songs.length > 0 && currentSongIndex < 0) selectSong(0, false);
-      updateStatsFromSongs();
+  async function loadSongs(page = 1) {
+    const payload = await apiGetSongs({ page, perPage });
+    const isPaginated = !Array.isArray(payload);
+    const data = isPaginated ? (payload.data ?? []) : payload;
 
-      if (userRole) {
-          renderSongs(songs);
+    songs = data;
+    allSongsCache = null;
+    currentPage = isPaginated ? (payload.current_page ?? page) : 1;
+    lastPage = isPaginated ? (payload.last_page ?? 1) : 1;
+    totalSongsCount = isPaginated ? (payload.total ?? data.length) : data.length;
+
+    if (songs.length > 0) {
+      if (currentSongIndex < 0 || currentSongIndex >= songs.length) {
+        selectSong(0, false);
       }
+    } else {
+      currentSongIndex = -1;
+    }
+
+    if (userRole) {
+      renderSongs(songs);
+      renderPagination(currentPage, lastPage);
+    }
+
+    await updateStats(totalSongsCount);
+  }
+
+  async function loadFavorites(page = 1) {
+    const payload = await apiGetFavorites({ page, perPage });
+    const isPaginated = !Array.isArray(payload);
+    const data = isPaginated ? (payload.data ?? []) : payload;
+
+    favoritesCurrentPage = isPaginated ? (payload.current_page ?? page) : 1;
+    favoritesLastPage = isPaginated ? (payload.last_page ?? 1) : 1;
+
+    renderFavorites(data);
   }
 
   async function loadPlaylists() {
     playlists = await apiGetPlaylists();
   }
 
-  async function showFavoritesView() {
+  async function showFavoritesView(page = 1) {
     hideAllViews();
     favoritesView.classList.remove('hidden');
     clearActiveTabs();
     favoritesTab.classList.add('active');
-    await loadSongs();
-    const favs = songs.filter(s => s.favorite);
-    renderFavorites(favs);
+    await loadFavorites(page);
   }
   function renderSongs(list = []) {
     songListContainer.innerHTML = '';
@@ -302,16 +373,15 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
       row.querySelector('.remove').addEventListener('click', async (e) => {
         e.stopPropagation();
         await apiDeleteSong(e.currentTarget.dataset.id);
-        await loadSongs();
+        await loadSongs(currentPage);
       });
 
       row.querySelector('.fav').addEventListener('click', async (e) => {
         e.stopPropagation();
         await apiToggleFavorite(e.currentTarget.dataset.id);
-        await loadSongs();
+        await loadSongs(currentPage);
         if (favoritesTab.classList.contains('active')) {
-          const favs = songs.filter(x => x.favorite);
-          renderFavorites(favs);
+          await loadFavorites(favoritesCurrentPage);
         }
       });
 
@@ -330,6 +400,37 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
     });
   }
 
+  function renderPagination(current = 1, last = 1) {
+    if (!paginationContainer) return;
+
+    paginationContainer.innerHTML = '';
+    if (last <= 1) return;
+
+    const createButton = (label, targetPage, disabled = false, active = false) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.classList.add('page-btn');
+      if (active) btn.classList.add('active');
+      btn.disabled = disabled;
+      btn.addEventListener('click', () => loadSongs(targetPage));
+      return btn;
+    };
+
+    paginationContainer.appendChild(
+      createButton('Previous', Math.max(1, current - 1), current === 1)
+    );
+
+    for (let p = 1; p <= last; p++) {
+      paginationContainer.appendChild(
+        createButton(p.toString(), p, false, p === current)
+      );
+    }
+
+    paginationContainer.appendChild(
+      createButton('Next', Math.min(last, current + 1), current === last)
+    );
+  }
+
   if (openCreatePlaylistBtn) {
     openCreatePlaylistBtn.addEventListener('click', () => {
       location.hash = 'createPlaylistModal';
@@ -342,6 +443,7 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
     const emptyState = document.getElementById('favoritesEmptyState');
     if (!list.length) {
       emptyState.style.display = 'block';
+      if (favoritesPaginationContainer) favoritesPaginationContainer.innerHTML = '';
       return;
     }
     emptyState.style.display = 'none';
@@ -362,13 +464,45 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
       div.querySelector('.fav-remove').addEventListener('click', async (e) => {
         e.stopPropagation();
         await apiToggleFavorite(e.currentTarget.dataset.id);
-        await loadSongs();
-        const favs = songs.filter(x => x.favorite);
-        renderFavorites(favs);
+        await loadSongs(currentPage);
+        await loadFavorites(favoritesCurrentPage);
       });
 
       favoritesSongsList.appendChild(div);
     });
+
+    renderFavoritesPagination(favoritesCurrentPage, favoritesLastPage);
+  }
+
+  function renderFavoritesPagination(current = 1, last = 1) {
+    if (!favoritesPaginationContainer) return;
+
+    favoritesPaginationContainer.innerHTML = '';
+    if (last <= 1) return;
+
+    const createButton = (label, targetPage, disabled = false, active = false) => {
+      const btn = document.createElement('button');
+      btn.textContent = label;
+      btn.classList.add('page-btn');
+      if (active) btn.classList.add('active');
+      btn.disabled = disabled;
+      btn.addEventListener('click', () => showFavoritesView(targetPage));
+      return btn;
+    };
+
+    favoritesPaginationContainer.appendChild(
+      createButton('Previous', Math.max(1, current - 1), current === 1)
+    );
+
+    for (let p = 1; p <= last; p++) {
+      favoritesPaginationContainer.appendChild(
+        createButton(p.toString(), p, false, p === current)
+      );
+    }
+
+    favoritesPaginationContainer.appendChild(
+      createButton('Next', Math.min(last, current + 1), current === last)
+    );
   }
 
   function selectSong(index, autoPlay = true) {
@@ -445,19 +579,58 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
     });
   });
 
-  function updateStatsFromSongs() {
-    const totalSongs = songs.length;
-    const favs = songs.filter(s => s.favorite).length;
-    const totalSeconds = songs.reduce((sum, s) => sum + parseDurationToSeconds(s.duration || 0), 0);
-    const minutes = Math.floor(totalSeconds / 60);
+  async function updateStats(totalFromPagination = 0) {
+    let totalSongs = totalFromPagination || songs.length;
+    let favoriteSongs = 0;
+    let totalSeconds = 0;
 
+    try {
+      const stats = await apiGetStats();
+      totalSongs = stats.totalSongs ?? totalSongs;
+      favoriteSongs = stats.favoriteSongs ?? favoriteSongs;
+      totalSeconds = stats.totalDuration ?? totalSeconds;
+    } catch (e) {
+      console.warn('Stats endpoint unavailable, falling back to current song list', e);
+      favoriteSongs = songs.filter(s => s.favorite).length;
+      totalSeconds = songs.reduce((sum, s) => sum + parseDurationToSeconds(s.duration || 0), 0);
+    }
+
+    const minutes = Math.floor(totalSeconds / 60);
     document.getElementById('totalSongsCount').textContent = totalSongs;
     document.getElementById('totalDuration').textContent = minutes + ' min';
-    document.getElementById('favoriteSongsCount').textContent = favs;
+    document.getElementById('favoriteSongsCount').textContent = favoriteSongs;
 
     document.getElementById('statsTotalSongs').textContent = totalSongs;
-    document.getElementById('statsFavoriteSongs').textContent = favs;
+    document.getElementById('statsFavoriteSongs').textContent = favoriteSongs;
     document.getElementById('statsTotalDuration').textContent = minutes + ' min';
+
+    try {
+      const fullList = allSongsCache || await apiGetSongs({ all: true });
+      allSongsCache = fullList;
+
+      const durations = fullList.map(s => parseDurationToSeconds(s.duration || 0));
+      const totalDur = durations.reduce((sum, n) => sum + n, 0);
+      const avgSeconds = durations.length ? Math.round(totalDur / durations.length) : 0;
+      const genreCounts = {};
+      fullList.forEach(s => {
+        const g = (s.genre || '').trim();
+        if (!g) return;
+        genreCounts[g] = (genreCounts[g] || 0) + 1;
+      });
+      const topGenre = Object.entries(genreCounts).sort((a, b) => b[1] - a[1])[0]?.[0] || '—';
+      const artists = new Set(fullList.map(s => (s.artist || '').trim()).filter(Boolean));
+
+      const finalTotalSeconds = totalSeconds || totalDur;
+      const finalMinutes = Math.floor(finalTotalSeconds / 60);
+
+      document.getElementById('totalDuration').textContent = finalMinutes + ' min';
+      document.getElementById('statsTotalDuration').textContent = finalMinutes + ' min';
+      document.getElementById('statsTopGenre').textContent = topGenre;
+      document.getElementById('statsAvgDuration').textContent = formatDuration(avgSeconds);
+      document.getElementById('statsTotalArtists').textContent = artists.size || 0;
+    } catch (e) {
+      console.warn('Could not compute extended stats', e);
+    }
   }
 
   async function renderPlaylistsSidebar() {
@@ -567,7 +740,7 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
         if (res.data && res.data.id) {
           songForm.reset();
           location.hash = '';
-          await loadSongs();
+          await loadSongs(1);
         } else {
           alert('Could not add song. Please check your data.');
         }
@@ -702,7 +875,7 @@ document.getElementById("deletePlaylistBtn").addEventListener("click", async () 
 
   (async function init() {
     await loadUserRole();
-    await loadSongs();
+    await loadSongs(currentPage);
     await renderPlaylistsSidebar();
     showHomeView();
   })();
